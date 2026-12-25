@@ -26,6 +26,7 @@ fn main() {
     config.include(format!("{}/QtQuickControls2", qt_include_path));
     config.include(format!("{}/QtQmlIntegration", qt_include_path));
     config.include("/usr/include/KF6/KI18n/");
+    config.include("/usr/include/KF6/KI18nQml/");
     config.include("/usr/include/KF6/KCoreAddons/");
 
     println!("cargo:rerun-if-changed=src/settings.rs");
