@@ -29,3 +29,4 @@ zbus = "5.12.0"
 
 [build-dependencies]
 cpp_build = "0.5.10"
+pkg-config = "0.3.34"

@@ -1,4 +1,4 @@
-use std::process::Command;
+use std::{env, process::Command};
 
 fn main() {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
@@ -19,22 +19,29 @@ fn main() {
         config.flag(f);
     }
 
-    config.include(format!("{}/QtCore", qt_include_path));
-    config.include(format!("{}/QtGui", qt_include_path));
-    config.include(format!("{}/QtQuick", qt_include_path));
-    config.include(format!("{}/QtQml", qt_include_path));
-    config.include(format!("{}/QtQuickControls2", qt_include_path));
-    config.include(format!("{}/QtQmlIntegration", qt_include_path));
-    config.include("/usr/include/KF6/KI18n/");
-    config.include("/usr/include/KF6/KI18nQml/");
-    config.include("/usr/include/KF6/KCoreAddons/");
-
-    println!("cargo:rerun-if-changed=src/settings.rs");
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=ui");
     println!("cargo:rerun-if-changed=po");
-    println!("cargo:rustc-link-lib=Qt6QuickControls2");
-    println!("cargo:rustc-link-lib=KF6I18n");
-    println!("cargo:rustc-link-lib=KF6I18nQml");
-    println!("cargo:rustc-link-lib=KF6CoreAddons");
+
+    let qt = pkg_config::Config::new()
+        .atleast_version("6.0")
+        .probe("Qt6QuickControls2")
+        .expect("Qt6QuickControls2 not found");
+
+    for path in &qt.include_paths {
+        config.include(path);
+    }
+
+    println!("cargo:rerun-if-env-changed=KF6_INCLUDE_DIR");
+    let kf6 = env::var("KF6_INCLUDE_DIR").unwrap_or_else(|_| "/usr/include/KF6".to_owned());
+
+    for module in ["KI18n", "KI18nQml", "KCoreAddons"] {
+        config.include(format!("{kf6}/{module}"));
+    }
+
+    for lib in ["KF6I18n", "KF6I18nQml", "KF6CoreAddons"] {
+        println!("cargo:rustc-link-lib={lib}");
+    }
 
     config.include(&qt_include_path).build("src/main.rs");
 }
