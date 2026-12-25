@@ -1,14 +1,14 @@
-use std::{process::Command, sync::Arc};
+use std::{
+    process::Command,
+    sync::{Arc, Mutex},
+};
 
 use cpp::cpp;
 use cstr::cstr;
+use futures::executor::block_on;
 use qmetaobject::{QmlEngine, qml_register_singleton_instance, qrc, queued_callback};
 use qttypes::{QString, QUrl, QVariant};
-use tokio::sync::{
-    RwLock,
-    mpsc::{self, Receiver, Sender},
-    oneshot,
-};
+use tokio::sync::{RwLock, mpsc::Sender, oneshot};
 
 use crate::{
     ActionEvent,
@@ -39,110 +39,149 @@ cpp! {{
     #include <KAboutData>
 }}
 
+pub enum UiMessage {
+    ShowWindow(String),
+    ShowInfo {
+        title: String,
+        text: String,
+        reply: oneshot::Sender<MessageBoxResult>,
+    },
+    ShowError {
+        title: String,
+        text: String,
+        reply: oneshot::Sender<MessageBoxResult>,
+    },
+}
+
 pub struct Ui {
-    change_window_visibility: Arc<dyn Fn((QString, bool))>,
-    show_message_box: Arc<dyn Fn((QString, QString, QString))>,
-    message_box_result_rx: Receiver<MessageBoxResult>,
+    tx: std::sync::mpsc::Sender<UiMessage>,
+    wake: Arc<dyn Fn(()) + Send + Sync>,
 }
 
 impl Ui {
-    pub async fn new(action_event_tx: Sender<ActionEvent>, config: Arc<RwLock<Config>>) -> Self {
-        let (message_box_result_tx, message_box_result_rx) = mpsc::channel(8);
+    pub async fn new(ui_ready_rx: oneshot::Receiver<Ui>) -> Self {
+        ui_ready_rx.await.expect("Qt init failed")
+    }
 
-        let (settings_cb_tx, settings_cb_rx) = oneshot::channel();
-        let (message_box_cb_tx, message_box_cb_rx) = oneshot::channel();
-        tokio::spawn(async move {
-            let mut engine = QmlEngine::new();
+    pub fn show_window(&self, id: &str) {
+        let _ = self.tx.send(UiMessage::ShowWindow(id.to_string()));
+        (self.wake)(());
+    }
 
-            settings_ui();
+    pub async fn show_info(&self, title: &str, text: &str) -> MessageBoxResult {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = self.tx.send(UiMessage::ShowInfo {
+            title: title.into(),
+            text: text.into(),
+            reply: reply_tx,
+        });
+        (self.wake)(());
+        reply_rx.await.unwrap()
+    }
 
-            {
-                let engine_ptr = engine.cpp_ptr();
+    pub async fn show_error(&self, title: &str, text: &str) -> MessageBoxResult {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = self.tx.send(UiMessage::ShowError {
+            title: title.into(),
+            text: text.into(),
+            reply: reply_tx,
+        });
+        (self.wake)(());
+        reply_rx.await.unwrap()
+    }
+}
 
-                let version = QString::from(env!("CARGO_PKG_VERSION"));
-                let gsr_version = QString::from(
-                    String::from_utf8_lossy(
-                        &Command::new("gpu-screen-recorder")
-                            .arg("--version")
-                            .output()
-                            .unwrap()
-                            .stdout,
-                    )
-                    .to_string()
-                    .replace('\n', ""),
-                );
+pub fn run_qt_ui(
+    action_event_tx: Sender<ActionEvent>,
+    config: Arc<RwLock<Config>>,
+    cmd_tx: std::sync::mpsc::Sender<UiMessage>,
+    cmd_rx: std::sync::mpsc::Receiver<UiMessage>,
+    ui_ready_tx: oneshot::Sender<Ui>,
+) {
+    let mut engine = QmlEngine::new();
 
-                cpp!(unsafe [engine_ptr as "QQmlEngine *", version as "QString", gsr_version as "QString"] {
-                    KLocalizedString::setApplicationDomain("trayplay");
+    settings_ui();
 
-                    QGuiApplication::setDesktopFileName(QStringLiteral("ovh.kabus.TrayPlay"));
-                    QGuiApplication::setWindowIcon(QIcon::fromTheme("ovh.kabus.TrayPlay"));
-                    QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
+    {
+        let engine_ptr = engine.cpp_ptr();
 
-                    auto ctx = new KLocalizedQmlContext(engine_ptr);
-                    engine_ptr->rootContext()->setContextObject(ctx);
-                    QQmlEngine::setContextForObject(ctx, engine_ptr->rootContext());
+        let version = QString::from(env!("CARGO_PKG_VERSION"));
+        let gsr_version = QString::from(
+            String::from_utf8_lossy(
+                &Command::new("gpu-screen-recorder")
+                    .arg("--version")
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .to_string()
+            .replace('\n', ""),
+        );
 
-                    KAboutData aboutData(QStringLiteral("TrayPlay"), QStringLiteral("TrayPlay"),
-                        version, i18n("Instant replay recorder"), KAboutLicense::GPL_V3,
-                        i18n("© 2026 Jakub Sakra"), QStringLiteral(), QStringLiteral("https://github.com/kabuspl/trayplay"),
-                        QStringLiteral("https://github.com/kabuspl/trayplay/issues"));
-                    aboutData.setDesktopFileName("ovh.kabus.TrayPlay");
-                    aboutData.addAuthor(QStringLiteral("Jakub Sakra"), i18n("Creator"),
-                        QStringLiteral("me@kabus.ovh"), QStringLiteral("https://kabus.ovh"));
-                    aboutData.addComponent(QStringLiteral("gpu-screen-recorder"), i18n("Recording backend"),
-                        gsr_version, QStringLiteral("https://git.dec05eba.com/gpu-screen-recorder/about/"),
-                        KAboutLicense::GPL_V3);
+        cpp!(unsafe [engine_ptr as "QQmlEngine *", version as "QString", gsr_version as "QString"] {
+            KLocalizedString::setApplicationDomain("trayplay");
 
-                    KAboutData::setApplicationData(aboutData);
-                });
-            }
+            QGuiApplication::setDesktopFileName(QStringLiteral("ovh.kabus.TrayPlay"));
+            QGuiApplication::setWindowIcon(QIcon::fromTheme("ovh.kabus.TrayPlay"));
+            QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
 
-            let settings = Settings::new(config.clone(), action_event_tx.clone()).await;
-            qml_register_singleton_instance(cstr!("Settings"), 1, 0, cstr!("Settings"), settings);
+            auto ctx = new KLocalizedQmlContext(engine_ptr);
+            engine_ptr->rootContext()->setContextObject(ctx);
+            QQmlEngine::setContextForObject(ctx, engine_ptr->rootContext());
 
-            let message_box_helper = MessageBoxHelper::new(message_box_result_tx);
-            qml_register_singleton_instance(
-                cstr!("MessageBoxHelper"),
-                1,
-                0,
-                cstr!("MessageBoxHelper"),
-                message_box_helper,
-            );
+            KAboutData aboutData(QStringLiteral("TrayPlay"), QStringLiteral("TrayPlay"),
+                version, i18n("Instant replay recorder"), KAboutLicense::GPL_V3,
+                i18n("© 2026 Jakub Sakra"), QStringLiteral(), QStringLiteral("https://github.com/kabuspl/trayplay"),
+                QStringLiteral("https://github.com/kabuspl/trayplay/issues"));
+            aboutData.setDesktopFileName("ovh.kabus.TrayPlay");
+            aboutData.addAuthor(QStringLiteral("Jakub Sakra"), i18n("Creator"),
+                QStringLiteral("me@kabus.ovh"), QStringLiteral("https://kabus.ovh"));
+            aboutData.addComponent(QStringLiteral("gpu-screen-recorder"), i18n("Recording backend"),
+                gsr_version, QStringLiteral("https://git.dec05eba.com/gpu-screen-recorder/about/"),
+                KAboutLicense::GPL_V3);
 
-            let tray_helper = TrayHelper::new(config.clone(), action_event_tx.clone()).await;
-            qml_register_singleton_instance(
-                cstr!("TrayHelper"),
-                1,
-                0,
-                cstr!("TrayHelper"),
-                tray_helper,
-            );
+            KAboutData::setApplicationData(aboutData);
+        });
+    }
 
-            engine.set_property(QString::from("isFlatpak"), QVariant::from(is_flatpak()));
+    let settings = block_on(Settings::new(config.clone(), action_event_tx.clone()));
+    qml_register_singleton_instance(cstr!("Settings"), 1, 0, cstr!("Settings"), settings);
 
-            engine.load_url(QUrl::from_user_input("qrc:/ui/main.qml".into()));
+    let pending_reply: messagebox::PendingReply = Arc::new(Mutex::new(None));
+    let message_box_helper = MessageBoxHelper::new(pending_reply.clone());
+    qml_register_singleton_instance(
+        cstr!("MessageBoxHelper"),
+        1,
+        0,
+        cstr!("MessageBoxHelper"),
+        message_box_helper,
+    );
 
-            let _ = settings_cb_tx.send(Arc::new({
-                let engine_ptr = engine.cpp_ptr();
-                queued_callback(move |args: (QString, bool)| {
-                    let id = args.0;
-                    let visible = args.1;
-                    cpp!(unsafe [engine_ptr as "QQmlEngine *", id as "QString", visible as "bool"] {
+    let tray_helper = block_on(TrayHelper::new(config.clone(), action_event_tx.clone()));
+    qml_register_singleton_instance(cstr!("TrayHelper"), 1, 0, cstr!("TrayHelper"), tray_helper);
+
+    engine.set_property(QString::from("isFlatpak"), QVariant::from(is_flatpak()));
+
+    engine.load_url(QUrl::from_user_input("qrc:/ui/main.qml".into()));
+
+    let engine_ptr = engine.cpp_ptr();
+    let wake: Arc<dyn Fn(()) + Send + Sync> = Arc::new(queued_callback(move |()| {
+        while let Ok(msg) = cmd_rx.try_recv() {
+            match msg {
+                UiMessage::ShowWindow(id) => {
+                    cpp!(unsafe [engine_ptr as "QQmlEngine *", id as "QString"] {
                         QObject* root_object = ((QQmlApplicationEngine*)engine_ptr)->rootObjects().first();
+                        if (!root_object) { return; }
                         QObject* window = root_object->findChild<QObject*>(id);
-                        window->setProperty("visible", QVariant::fromValue(visible));
+                        if (!window) { return; }
+                        window->setProperty("visible", QVariant::fromValue(true));
                     });
-                })
-            }));
-
-            let _ = message_box_cb_tx.send(Arc::new({
-                let engine_ptr = engine.cpp_ptr();
-                queued_callback(move |params: (QString, QString, QString)| {
-                    let icon = QVariant::from(params.0);
-                    let title = QVariant::from(params.1);
-                    let text = QVariant::from(params.2);
-
+                }
+                UiMessage::ShowInfo { title, text, reply } => {
+                    *pending_reply.lock().unwrap() = Some(reply);
+                    let icon = QVariant::from(QString::from("dialog-information"));
+                    let title = QVariant::from(QString::from(title));
+                    let text = QVariant::from(QString::from(text));
                     cpp!(unsafe [engine_ptr as "QQmlEngine *", icon as "QVariant", title as "QVariant", text as "QVariant"] {
                         QObject* root_object = ((QQmlApplicationEngine*)engine_ptr)->rootObjects().first();
                         QObject* messageBox = root_object->findChild<QObject*>("messageBox");
@@ -151,42 +190,28 @@ impl Ui {
                         messageBox->setProperty("text", text);
                         messageBox->setProperty("visible", true);
                     });
-                })
-            }));
+                }
+                UiMessage::ShowError { title, text, reply } => {
+                    *pending_reply.lock().unwrap() = Some(reply);
+                    let icon = QVariant::from(QString::from("dialog-error"));
+                    let title = QVariant::from(QString::from(title));
+                    let text = QVariant::from(QString::from(text));
+                    cpp!(unsafe [engine_ptr as "QQmlEngine *", icon as "QVariant", title as "QVariant", text as "QVariant"] {
+                        QObject* root_object = ((QQmlApplicationEngine*)engine_ptr)->rootObjects().first();
+                        QObject* messageBox = root_object->findChild<QObject*>("messageBox");
+                        messageBox->setProperty("icon", icon);
+                        messageBox->setProperty("title", title);
+                        messageBox->setProperty("text", text);
+                        messageBox->setProperty("visible", true);
+                    });
+                }
+            }
+        }
+    }));
 
-            engine.exec();
-        });
+    let _ = ui_ready_tx.send(Ui { tx: cmd_tx, wake });
 
-        let obj = Self {
-            change_window_visibility: settings_cb_rx.await.unwrap(),
-            show_message_box: message_box_cb_rx.await.unwrap(),
-            message_box_result_rx,
-        };
-
-        obj
-    }
-
-    pub fn show_window(&self, id: &str) {
-        self.change_window_visibility.as_ref()((QString::from(id), true));
-    }
-
-    pub async fn show_info(&mut self, title: &str, text: &str) -> MessageBoxResult {
-        self.show_message_box.as_ref()((
-            QString::from("dialog-information"),
-            QString::from(title),
-            QString::from(text),
-        ));
-        self.message_box_result_rx.recv().await.unwrap()
-    }
-
-    pub async fn show_error(&mut self, title: &str, text: &str) -> MessageBoxResult {
-        self.show_message_box.as_ref()((
-            QString::from("dialog-error"),
-            QString::from(title),
-            QString::from(text),
-        ));
-        self.message_box_result_rx.recv().await.unwrap()
-    }
+    engine.exec();
 }
 
 qrc!(settings_ui, "ui" as "ui" {

@@ -1,34 +1,35 @@
-use qmetaobject::{prelude::QObject, qt_base_class, qt_method};
-use tokio::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 
+use qmetaobject::{prelude::QObject, qt_base_class, qt_method};
+use tokio::sync::oneshot;
+
+#[derive(Debug)]
 pub enum MessageBoxResult {
     OK,
 }
 
+pub type PendingReply = Arc<Mutex<Option<oneshot::Sender<MessageBoxResult>>>>;
+
 #[derive(QObject)]
 pub struct MessageBoxHelper {
     base: qt_base_class!(trait QObject),
-    result_tx: Option<Sender<MessageBoxResult>>,
+    pending_reply: PendingReply,
     send_result: qt_method!(fn(&self, result: u8)),
 }
 
 impl MessageBoxHelper {
-    pub fn new(result_tx: Sender<MessageBoxResult>) -> Self {
+    pub fn new(pending_reply: PendingReply) -> Self {
         Self {
             base: Default::default(),
-            result_tx: Some(result_tx),
+            pending_reply,
             send_result: Default::default(),
         }
     }
 
-    fn send_result(&self, result: u8) {
-        self.result_tx
-            .as_ref()
-            .unwrap()
-            .try_send(match result {
-                _ => MessageBoxResult::OK,
-            })
-            .unwrap();
+    fn send_result(&self, _result: u8) {
+        if let Some(reply) = self.pending_reply.lock().unwrap().take() {
+            let _ = reply.send(MessageBoxResult::OK);
+        }
     }
 }
 
@@ -36,7 +37,7 @@ impl Default for MessageBoxHelper {
     fn default() -> Self {
         Self {
             base: Default::default(),
-            result_tx: None,
+            pending_reply: Arc::new(Mutex::new(None)),
             send_result: Default::default(),
         }
     }
