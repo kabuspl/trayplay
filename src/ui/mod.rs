@@ -18,7 +18,7 @@ use crate::{
         settings::Settings,
         tray::TrayHelper,
     },
-    utils::is_flatpak,
+    utils::{get_command_output, is_flatpak},
 };
 
 mod messagebox;
@@ -106,17 +106,10 @@ pub fn run_qt_ui(
         let engine_ptr = engine.cpp_ptr();
 
         let version = QString::from(env!("CARGO_PKG_VERSION"));
-        let gsr_version = QString::from(
-            String::from_utf8_lossy(
-                &Command::new("gpu-screen-recorder")
-                    .arg("--version")
-                    .output()
-                    .unwrap()
-                    .stdout,
-            )
-            .to_string()
-            .replace('\n', ""),
-        );
+        let gsr_version = get_command_output("gpu-screen-recorder", &["--version"])
+            .map(|out| out.trim().to_owned())
+            .unwrap_or_else(|_| "unknown".to_owned());
+        let gsr_version = QString::from(gsr_version);
 
         cpp!(unsafe [engine_ptr as "QQmlEngine *", version as "QString", gsr_version as "QString"] {
             KLocalizedString::setApplicationDomain("trayplay");

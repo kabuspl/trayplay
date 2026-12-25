@@ -107,20 +107,6 @@ pub fn process_pattern(pattern: &str, app_name: &str) -> String {
         )
 }
 
-pub fn get_command_output(command: &str, args: &[&str]) -> Result<String, std::io::Error> {
-    Ok(String::from_utf8_lossy(
-        &std::process::Command::new(command)
-            .args(args)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap()
-            .wait_with_output()
-            .unwrap()
-            .stdout,
-    )
-    .into())
-}
-
 fn pad_date_component(input: String) -> String {
     format!("{:0>2}", input)
 }
@@ -143,4 +129,9 @@ pub fn get_real_directory(path: &str) -> String {
     } else {
         path.to_string()
     }
+}
+
+pub fn get_command_output(command: &str, args: &[&str]) -> std::io::Result<String> {
+    let out = std::process::Command::new(command).args(args).output()?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }

@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use log::info;
+use log::{error, info};
 use tokio::{
     fs,
     sync::{RwLock, mpsc},
@@ -19,10 +19,13 @@ struct ActiveWindowManager {
 #[interface(name = "ovh.kabus.TrayPlay.ActiveWindowManager")]
 impl ActiveWindowManager {
     async fn set_active_window(&self, desktop_file: &str, title: &str, fullscreen: bool, pid: i32) {
-        self.tx
+        if let Err(e) = self
+            .tx
             .send((desktop_file.to_string(), title.to_string(), fullscreen, pid))
             .await
-            .unwrap();
+        {
+            error!("Failed to send active window info to backend: {}", e);
+        }
     }
 }
 
@@ -55,8 +58,10 @@ pub async fn setup_active_window_manager(
                         info!("Current app is now {}", steam_app_name);
                         *app_name.write().await = steam_app_name;
                     } else {
-                        let mut app_name_new =
-                            utils::get_app_name(&desktop_file).unwrap().unwrap_or(title);
+                        let mut app_name_new = utils::get_app_name(&desktop_file)
+                            .ok()
+                            .flatten()
+                            .unwrap_or(title);
                         if app_name_new.len() > 100 {
                             // app name too long - let's find executable name
                             if let Ok(path) = fs::read_link(format!("/proc/{}/exe", pid)).await {
@@ -65,15 +70,9 @@ pub async fn setup_active_window_manager(
                                     // try to find wine exe name
                                     if let Ok(cmdline) =
                                         fs::read_to_string(format!("/proc/{}/cmdline", pid)).await
+                                        && let Some(wine_exe_name) = wine_exe_name(&cmdline)
                                     {
-                                        app_name_new = cmdline
-                                            .split('\0')
-                                            .next()
-                                            .unwrap()
-                                            .split('\\')
-                                            .last()
-                                            .unwrap()
-                                            .replace(".exe", "");
+                                        app_name_new = wine_exe_name.to_string();
                                         // TODO: Structure this part better
                                     }
                                 }
@@ -94,6 +93,18 @@ pub async fn setup_active_window_manager(
     });
 
     Ok(())
+}
+
+fn wine_exe_name(cmdline: &str) -> Option<&str> {
+    let path = cmdline.split('\0').next()?;
+    let name = path.rsplit(['\\', '/']).next()?;
+
+    let stem = match name.rsplit_once('.') {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("exe") => stem,
+        _ => name,
+    };
+
+    (!stem.is_empty()).then_some(stem)
 }
 
 pub async fn get_steam_appid(pid: i32) -> Option<u32> {

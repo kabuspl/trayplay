@@ -32,8 +32,9 @@ pub struct Config {
 
 impl Config {
     pub async fn load(action_event_tx: Sender<ActionEvent>) -> Self {
-        let mut path = dirs::config_dir().unwrap();
-        path.push("trayplay.toml");
+        let path = dirs::config_dir()
+            .unwrap_or(dirs::home_dir().unwrap().join(".config"))
+            .join("trayplay.toml");
 
         match std::fs::read_to_string(path) {
             Ok(config) => {
@@ -50,8 +51,9 @@ impl Config {
     }
 
     pub async fn save(&self) {
-        let mut path = dirs::config_dir().unwrap();
-        path.push("trayplay.toml");
+        let path = dirs::config_dir()
+            .unwrap_or(dirs::home_dir().unwrap().join(".config"))
+            .join("trayplay.toml");
 
         std::fs::write(path, toml::to_string(&self).unwrap()).expect("Failed to write config file");
 
@@ -68,8 +70,9 @@ impl Default for Config {
     fn default() -> Self {
         println!("Config missing or broken. Replacing with defaults");
 
-        let mut path = dirs::config_dir().unwrap();
-        path.push("trayplay.toml");
+        let path = dirs::config_dir()
+            .unwrap_or(dirs::home_dir().unwrap().join(".config"))
+            .join("trayplay.toml");
 
         let instance = Self {
             recording_enabled: true,
@@ -78,7 +81,7 @@ impl Default for Config {
             framerate: 60,
             clear_buffer_on_save: true,
             quality: Quality::Ultra,
-            replay_directory: dirs::video_dir().unwrap(),
+            replay_directory: dirs::video_dir().unwrap_or(dirs::home_dir().unwrap().join("Videos")),
             container: Container::MKV,
             codec: Codec::H264,
             replay_duration_secs: 180,

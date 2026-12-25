@@ -220,29 +220,26 @@ impl Settings {
 
         let audio_applications =
             get_command_output("gpu-screen-recorder", &["--list-application-audio"])
-                .unwrap()
-                .split('\n')
+                .unwrap_or_default()
+                .lines()
                 .filter(|e| !e.is_empty())
-                .collect::<QStringList>()
-                .clone();
+                .collect::<QStringList>();
 
         let audio_devices = get_command_output("gpu-screen-recorder", &["--list-audio-devices"])
-            .unwrap()
-            .split('\n')
+            .unwrap_or_default()
+            .lines()
             .filter(|e| {
-                // we don't need default devices here, they heave separate redio buttons
+                // default devices have separate radio buttons
                 !e.is_empty() && !e.contains("default_output") && !e.contains("default_input")
             })
-            .collect::<QStringList>()
-            .clone();
+            .collect::<QStringList>();
 
         let video_sources = get_command_output("gpu-screen-recorder", &["--list-monitors"])
-            .unwrap()
-            .split('\n')
-            .filter(|v| !v.is_empty())
+            .unwrap_or_default()
+            .lines()
+            .filter(|e| !e.is_empty())
             .chain(iter::once("portal"))
-            .collect::<QStringList>()
-            .clone();
+            .collect::<QStringList>();
 
         Self {
             base: Default::default(),
